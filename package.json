@@ -1,12 +1,12 @@
 {
-  "name": "@tonicai/textual-mcp",
+  "name": "@iflow-mcp/tonicai-textual-mcp",
   "version": "1.0.0",
   "description": "MCP server for Tonic Textual PII detection and de-identification",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
-    "textual-mcp": "dist/index.js"
+    "iflow-mcp-tonicai-textual-mcp": "dist/index.js"
   },
   "files": [
     "dist"

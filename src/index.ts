@@ -2,6 +2,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { InMemoryTaskStore } from "@modelcontextprotocol/sdk/experimental/tasks";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
@@ -1901,95 +1902,110 @@ Recommended workflow: use scan_directory to preview, test redact_text/redact_jso
 // Start the server
 // ============================================================
 async function main() {
-  const port = parseInt(process.env.PORT || "3000", 10);
+  const transport = process.env.TRANSPORT || "stdio";
 
-  // Each session gets its own McpServer + Transport pair so that
-  // in-flight request state, abort controllers, and response handlers
-  // are fully isolated between sessions.
-  let currentSession: {
-    server: McpServer;
-    transport: StreamableHTTPServerTransport;
-  } | null = null;
-
-  function createSession(): { server: McpServer; transport: StreamableHTTPServerTransport } {
+  if (transport === "stdio") {
+    // Use stdio transport
+    logger.info("Starting server with stdio transport");
     const server = new McpServer({ name: "tonic-textual", version: "1.0.0" }, {
       taskStore: new InMemoryTaskStore(),
     });
     registerTools(server);
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-    });
-    return { server, transport };
-  }
+    const stdioTransport = new StdioServerTransport();
+    await server.connect(stdioTransport);
+    logger.info("Tonic Textual MCP server running on stdio");
+  } else {
+    // Use HTTP transport
+    const port = parseInt(process.env.PORT || "3000", 10);
 
-  const httpServer = createServer(async (req, res) => {
-    const url = new URL(req.url || "/", `http://localhost:${port}`);
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
-    logger.info("http_request", { method: req.method, path: url.pathname, sessionId: sessionId || null });
+    // Each session gets its own McpServer + Transport pair so that
+    // in-flight request state, abort controllers, and response handlers
+    // are fully isolated between sessions.
+    let currentSession: {
+      server: McpServer;
+      transport: StreamableHTTPServerTransport;
+    } | null = null;
 
-    if (url.pathname === "/mcp") {
-      try {
-        // Route to existing session if session ID matches
-        if (sessionId && currentSession?.transport.sessionId === sessionId) {
-          await currentSession.transport.handleRequest(req, res);
-          return;
-        }
-
-        // New initialization: POST without session header
-        if (req.method === "POST" && !sessionId) {
-          logger.info("new_session", { reason: "POST without session header" });
-          if (currentSession) {
-            logger.info("closing_previous_session", { previousSessionId: currentSession.transport.sessionId });
-            await currentSession.server.close();
-          }
-          const session = createSession();
-          await session.server.connect(session.transport);
-          currentSession = session;
-          await session.transport.handleRequest(req, res);
-          logger.info("session_established", { sessionId: session.transport.sessionId });
-          return;
-        }
-
-        // Stale session ID on POST — client's session expired, create a new one
-        if (req.method === "POST" && sessionId) {
-          logger.info("session_expired_reconnect", { expiredSessionId: sessionId });
-          if (currentSession) {
-            await currentSession.server.close();
-          }
-          const session = createSession();
-          await session.server.connect(session.transport);
-          currentSession = session;
-          await session.transport.handleRequest(req, res);
-          logger.info("session_established", { sessionId: session.transport.sessionId });
-          return;
-        }
-
-        // GET/DELETE with unknown session — nothing to reconnect to
-        logger.info("session_not_found", { method: req.method, sessionId: sessionId || null, currentSessionId: currentSession?.transport.sessionId || null });
-        res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null }));
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const stack = err instanceof Error ? err.stack : undefined;
-        logger.error("mcp_request_error", { method: req.method, path: url.pathname, error: msg, stack });
-        if (!res.headersSent) {
-          res.writeHead(500, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: msg }));
-        }
-      }
-    } else if (url.pathname === "/health") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "ok" }));
-    } else {
-      logger.info("http_not_found", { method: req.method, path: url.pathname });
-      res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "Not found" }));
+    function createSession(): { server: McpServer; transport: StreamableHTTPServerTransport } {
+      const server = new McpServer({ name: "tonic-textual", version: "1.0.0" }, {
+        taskStore: new InMemoryTaskStore(),
+      });
+      registerTools(server);
+      const httpTransport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: () => randomUUID(),
+      });
+      return { server, transport: httpTransport };
     }
-  });
 
-  httpServer.listen(port, () => {
-    logger.info("Tonic Textual MCP server running on HTTP", { port, endpoint: "/mcp" });
-  });
+    const httpServer = createServer(async (req, res) => {
+      const url = new URL(req.url || "/", `http://localhost:${port}`);
+      const sessionId = req.headers["mcp-session-id"] as string | undefined;
+      logger.info("http_request", { method: req.method, path: url.pathname, sessionId: sessionId || null });
+
+      if (url.pathname === "/mcp") {
+        try {
+          // Route to existing session if session ID matches
+          if (sessionId && currentSession?.transport.sessionId === sessionId) {
+            await currentSession.transport.handleRequest(req, res);
+            return;
+          }
+
+          // New initialization: POST without session header
+          if (req.method === "POST" && !sessionId) {
+            logger.info("new_session", { reason: "POST without session header" });
+            if (currentSession) {
+              logger.info("closing_previous_session", { previousSessionId: currentSession.transport.sessionId });
+              await currentSession.server.close();
+            }
+            const session = createSession();
+            await session.server.connect(session.transport);
+            currentSession = session;
+            await session.transport.handleRequest(req, res);
+            logger.info("session_established", { sessionId: session.transport.sessionId });
+            return;
+          }
+
+          // Stale session ID on POST — client's session expired, create a new one
+          if (req.method === "POST" && sessionId) {
+            logger.info("session_expired_reconnect", { expiredSessionId: sessionId });
+            if (currentSession) {
+              await currentSession.server.close();
+            }
+            const session = createSession();
+            await session.server.connect(session.transport);
+            currentSession = session;
+            await session.transport.handleRequest(req, res);
+            logger.info("session_established", { sessionId: session.transport.sessionId });
+            return;
+          }
+
+          // GET/DELETE with unknown session — nothing to reconnect to
+          logger.info("session_not_found", { method: req.method, sessionId: sessionId || null, currentSessionId: currentSession?.transport.sessionId || null });
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null }));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const stack = err instanceof Error ? err.stack : undefined;
+          logger.error("mcp_request_error", { method: req.method, path: url.pathname, error: msg, stack });
+          if (!res.headersSent) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: msg }));
+          }
+        }
+      } else if (url.pathname === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "ok" }));
+      } else {
+        logger.info("http_not_found", { method: req.method, path: url.pathname });
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Not found" }));
+      }
+    });
+
+    httpServer.listen(port, () => {
+      logger.info("Tonic Textual MCP server running on HTTP", { port, endpoint: "/mcp" });
+    });
+  }
 }
 
 process.on("uncaughtException", (err) => {

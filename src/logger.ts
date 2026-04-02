@@ -36,7 +36,7 @@ function getDateString(): string {
 
 export class Logger {
   private logDir: string;
-  private consoleStream: NodeJS.WriteStream;
+  private consoleStream: NodeJS.WriteStream | null;
   private currentDate: string = "";
   private currentSeq: number = 0;
   private currentStream: fs.WriteStream | null = null;
@@ -45,7 +45,8 @@ export class Logger {
 
   constructor(logDir?: string) {
     this.logDir = logDir || process.env.TONIC_TEXTUAL_LOG_DIR || "./logs";
-    this.consoleStream = process.stdout;
+    // Disable console output for stdio transport to avoid interfering with JSON-RPC communication
+    this.consoleStream = process.env.TRANSPORT === "stdio" ? null : process.stdout;
     fs.mkdirSync(this.logDir, { recursive: true });
     this.openStream();
   }
@@ -121,7 +122,7 @@ export class Logger {
     this.currentStream!.write(line);
     this.currentSize += bytes;
 
-    this.consoleStream.write(line);
+    this.consoleStream?.write(line);
   }
 
   logToolCall(tool: string, args: Record<string, unknown>): void {
